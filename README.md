@@ -44,9 +44,7 @@ The remediation tool itself should refuse to run without a valid approval:
 
 1. `askPermission(bucket, action)` asks the human. On "yes" it records an **approval** tied to that bucket and action (an in-memory map at first, a database later) with an **expiry**.
 2. `enableS3Encryption(bucket)` first checks for a valid, unexpired approval for that exact bucket and action. If there is none, it returns a refusal and does nothing, whatever the model does.
-3. Approval options:
-   - **One-time token:** consumed on first use, so it covers exactly the action approved. Use this for destructive actions such as deleting data.
-   - **Time-limited approval** (for example 30 to 60 minutes), scoped to the specific bucket and action: simpler, and acceptable for low-risk, easy-to-repeat actions such as enabling encryption. It can be reused inside its window.
+3. **One approval model for every action, destructive or low-risk:** a one-time token, scoped to one resource and one action, with a short expiry. It is consumed on first use, so it covers exactly what the human approved. A used or expired token is refused, and a new action needs a new approval.
 4. Log every approval request, decision and use (who, what, when) in an audit trail.
 
 ### Other notes
@@ -56,7 +54,7 @@ The remediation tool itself should refuse to run without a valid approval:
 
 ### Ideas for next steps
 
-- Implement the in-code approval check above (token or time-limited, scoped to bucket and action)
+- Implement the in-code approval check above (one-time token with expiry, scoped to one bucket and one action)
 - Call the real AWS SDK (`listBuckets`, `getBucketEncryption`)
 - Audit log of every tool call and every approval decision
 - Limit which tools the agent can use per role
