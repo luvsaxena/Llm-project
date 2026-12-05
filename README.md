@@ -35,14 +35,28 @@ Small Java experiments with LLMs using [LangChain4j](https://github.com/langchai
 
 ### Design notes
 
-- **Approval is a tool call.** The agent has to go through code that blocks on a human answer before it is told to fix anything.
-- **Limit, stated honestly:** the system prompt asks the model to call `askPermission` first, but nothing in the code stops it from calling `enableS3Encryption` directly. For production, enforce it in code (for example, the remediation tool takes an approval token that only `askPermission` issues).
+- **Approval is a tool call.** The human gate (`askPermission`) is real code that blocks on a person's answer; what is missing is making the fix tool depend on it (see below).
+- **Limit, stated honestly:** today the approval is enforced by the **prompt**, not by the **code**. The system prompt tells the model to call `askPermission` before any fix, but nothing stops it from calling `enableS3Encryption` directly if it ignores or misses the instruction. Rule of thumb: *don't trust the model to enforce a rule, enforce it in the tool.*
+
+### Planned: enforce approval in code (not implemented yet)
+
+The remediation tool itself should refuse to run without a valid approval:
+
+1. `askPermission(bucket, action)` asks the human. On "yes" it records an **approval** tied to that bucket and action (an in-memory map at first, a database later) with an **expiry**.
+2. `enableS3Encryption(bucket)` first checks for a valid, unexpired approval for that exact bucket and action. If there is none, it returns a refusal and does nothing, whatever the model does.
+3. Approval options:
+   - **One-time token:** consumed on first use, so it covers exactly the action approved. Use this for destructive actions such as deleting data.
+   - **Time-limited approval** (for example 30 to 60 minutes), scoped to the specific bucket and action: simpler, and acceptable for low-risk, easy-to-repeat actions such as enabling encryption. It can be reused inside its window.
+4. Log every approval request, decision and use (who, what, when) in an audit trail.
+
+### Other notes
+
 - The cloud tools are **mocked** (hard-coded results). Real use would call the AWS SDK.
 - The console `Scanner` stands in for a real approval channel (Slack, ticket, UI).
 
 ### Ideas for next steps
 
-- Enforce approval in code rather than only in the prompt
+- Implement the in-code approval check above (token or time-limited, scoped to bucket and action)
 - Call the real AWS SDK (`listBuckets`, `getBucketEncryption`)
 - Audit log of every tool call and every approval decision
 - Limit which tools the agent can use per role
