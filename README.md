@@ -29,23 +29,40 @@ Small Java experiments with LLMs using [LangChain4j](https://github.com/langchai
 - `CloudInfrastructureTools.java`: the tools, each annotated with `@Tool`:
   - `checkS3Buckets()`: lists buckets and encryption status
   - `isMultiAzEnabled(service)`: Multi-AZ check
-  - `askPermission(action)`: the human-in-the-loop gate (reads `yes`/`no` from the console)
-  - `enableS3Encryption(bucket)`: the remediation action
+  - `askPermission(bucket, action)`: the human-in-the-loop gate, returns a one-time token or `DENIED`
+  - `enableS3Encryption(bucket, token)`: the remediation action, refuses without a valid token
+- `ApprovalService.java`, `AuditLog.java`, `Approver.java`, `ConsoleApprover.java`: approval tokens, audit trail and the human channel.
 - `CloudAgent.java`: wires the Gemini model (`gemini-2.5-flash`, 3 retries) to the agent and the tools, then runs one query. An Ollama model (`llama3.1`) is included as a commented alternative.
 
 ### Design notes
 
-- **Approval is a tool call.** The human gate (`askPermission`) is real code that blocks on a person's answer; what is missing is making the fix tool depend on it (see below).
-- **Limit, stated honestly:** today the approval is enforced by the **prompt**, not by the **code**. The system prompt tells the model to call `askPermission` before any fix, but nothing stops it from calling `enableS3Encryption` directly if it ignores or misses the instruction. Rule of thumb: *don't trust the model to enforce a rule, enforce it in the tool.*
+- **Approval is a tool call.** The human gate (`askPermission`) is real code that blocks on a person's answer, and the fix tool depends on its result (see below).
+- **Rule of thumb:** *don't trust the model to enforce a rule, enforce it in the tool.* The system prompt still tells the model what to do, but the fix tool itself checks the approval (see below), so a model that ignores the prompt cannot change anything.
+- **Limits, stated honestly:** tokens live in memory (lost on restart, not shared across instances), and the cloud tools are mocked, so this is a prototype of the control, not a production system.
 
-### Planned: enforce approval in code (not implemented yet)
+### Approval enforced in code (implemented)
 
-The remediation tool itself should refuse to run without a valid approval:
+The fix tool refuses to run without a valid approval, whatever the model does:
 
-1. `askPermission(bucket, action)` asks the human. On "yes" it records an **approval** tied to that bucket and action (an in-memory map at first, a database later) with an **expiry**.
-2. `enableS3Encryption(bucket)` first checks for a valid, unexpired approval for that exact bucket and action. If there is none, it returns a refusal and does nothing, whatever the model does.
-3. **One approval model for every action, destructive or low-risk:** a one-time token, scoped to one resource and one action, with a short expiry. It is consumed on first use, so it covers exactly what the human approved. A used or expired token is refused, and a new action needs a new approval.
-4. Log every approval request, decision and use (who, what, when) in an audit trail.
+1. `askPermission(bucket, action)` asks the human through an `Approver` (console today). On "yes" it returns a **one-time token**; on "no" it returns `DENIED`. The action is a fixed value (`ENABLE_ENCRYPTION`), not free text, so the human sees exactly what will run.
+2. The token is only a random key (32 bytes from `SecureRandom`). What it allows (bucket, action, expiry, default 2 minutes) is kept on the server side in `ApprovalService`, in an in-memory `ConcurrentHashMap`.
+3. `enableS3Encryption(bucket, token)` calls `consume`, which removes the token from the map and checks it in one step (`remove` is atomic, so a token cannot be used twice). It refuses if the token is unknown or already used, expired, or issued for another bucket or action. A token used for the wrong bucket is burned too, so the human must be asked again.
+4. `AuditLog` appends one JSON line per event to `audit.log`: approval granted, approval denied, token used, token refused (time, bucket, action, reason). Only the first few characters of a token are written, never the whole token.
+
+### Tests (no LLM needed)
+
+`ApprovalServiceTest` and `CloudInfrastructureToolsTest` call the tools directly, the way the model would, with a fake `Approver` and a controllable `Clock`:
+
+- fix without a token is refused, even if the model skips `askPermission`
+- an approved fix works once, the second use is refused
+- a token for one bucket cannot fix another
+- an expired token is refused
+- "no" from the human gives no token
+- the audit log has every event and never the full token
+
+```bash
+mvn test
+```
 
 ### Other notes
 
@@ -54,11 +71,11 @@ The remediation tool itself should refuse to run without a valid approval:
 
 ### Ideas for next steps
 
-- Implement the in-code approval check above (one-time token with expiry, scoped to one bucket and one action)
 - Call the real AWS SDK (`listBuckets`, `getBucketEncryption`)
-- Audit log of every tool call and every approval decision
+- Audit log of every tool call (approvals and refusals are already logged; read-only tool calls are not)
+- Keep tokens in a shared store (Redis or a database) so they survive a restart and work across several instances
 - Limit which tools the agent can use per role
-- Tests with a fake model to check the approval flow
+- Real approval channel (Slack, ticket or UI) instead of the console
 
 ## 2. RAG demo (`Rag/RAGProject.java`)
 

@@ -1,11 +1,19 @@
 package cloudinfraautitoragent;
 
+import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 
 import java.util.List;
-import java.util.Scanner;
 
 public class CloudInfrastructureTools {
+
+    private final ApprovalService approvals;
+    private final Approver approver;
+
+    public CloudInfrastructureTools(ApprovalService approvals, Approver approver) {
+        this.approvals = approvals;
+        this.approver = approver;
+    }
 
     @Tool("Fetches a list of all S3 buckets and their encryption status")
     public List<String> checkS3Buckets() {
@@ -19,22 +27,35 @@ public class CloudInfrastructureTools {
         return false;
     }
 
-    // HITL Verification Tool
-    @Tool("Call this EXACT method to ask the human for permission to fix a bucket. " +
-            "Input: A description of the fix. Output: true if allowed, false if denied.")
-    public boolean askPermission(String actionDescription) {
-        System.out.println("\n[ACTION REQUIRED]: The Agent wants to: " + actionDescription);
-        System.out.print("Do you approve this action? (yes/no): ");
-
-        Scanner scanner = new Scanner(System.in);
-        String response = scanner.nextLine();
-
-        return response.equalsIgnoreCase("yes");
+    // Human-in-the-loop gate. Returns a one-time approval token, or DENIED.
+    @Tool("Ask the human for permission to fix a bucket. Allowed action values: ENABLE_ENCRYPTION. "
+            + "Returns an approval token if the human said yes, or the word DENIED if not. "
+            + "The token is needed by the fix tool, is valid for one use on this bucket and action only, and expires quickly.")
+    public String askPermission(@P("name of the bucket to fix") String bucketName,
+                                @P("action to perform, e.g. ENABLE_ENCRYPTION") String action) {
+        ApprovalService.Action a;
+        try {
+            a = ApprovalService.Action.valueOf(action);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return "REFUSED: unknown action. Allowed: ENABLE_ENCRYPTION";
+        }
+        boolean yes = approver.approve("The agent wants to " + a + " on bucket '" + bucketName + "'.");
+        if (!yes) {
+            approvals.deny(bucketName, a);
+            return "DENIED";
+        }
+        return approvals.grant(bucketName, a);
     }
 
-    // Remediation Tool
-    @Tool("Enables server-side encryption for a specific S3 bucket")
-    public String enableS3Encryption(String bucketName) {
+    // Remediation tool: refuses to run without a valid approval, whatever the model does.
+    @Tool("Enables server-side encryption for a specific S3 bucket. "
+            + "Requires the approval token returned by askPermission for this exact bucket.")
+    public String enableS3Encryption(@P("name of the bucket") String bucketName,
+                                     @P("approval token from askPermission") String approvalToken) {
+        ApprovalService.Check check = approvals.consume(approvalToken, bucketName, ApprovalService.Action.ENABLE_ENCRYPTION);
+        if (!check.allowed()) {
+            return "REFUSED: " + check.reason() + ". Ask the human with askPermission first.";
+        }
         // Real-world: Use AWS/Azure SDK
         return "SUCCESS: Encryption enabled for " + bucketName;
     }

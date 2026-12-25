@@ -7,6 +7,10 @@ import dev.langchain4j.service.AiServices;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+
 public class CloudAgent {
 
     private static final Logger logger = LoggerFactory.getLogger(CloudAgent.class);
@@ -25,10 +29,15 @@ public class CloudAgent {
 //                .temperature(0.0)
 //                .build();
 
+        // Approval enforced in code: one-time tokens (2 minutes), every decision written to audit.log
+        Clock clock = Clock.systemUTC();
+        AuditLog audit = new AuditLog(Path.of("audit.log"), clock);
+        ApprovalService approvals = new ApprovalService(clock, Duration.ofMinutes(2), audit);
+
         // 4. Create the Agent (The Bridge between Model and Tools)
         CloudArchitectAgent architect = AiServices.builder(CloudArchitectAgent.class)
                 .chatLanguageModel(model)
-                .tools(new CloudInfrastructureTools())
+                .tools(new CloudInfrastructureTools(approvals, new ConsoleApprover()))
                 .build();
 
         // 5. Run a test query
